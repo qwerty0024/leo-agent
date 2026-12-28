@@ -72,6 +72,38 @@ def test_theme_style_builds_rich_fragments() -> None:
     assert ansi_foreground(theme) == "\x1b[38;2;34;211;238m"
 
 
+def test_shipped_skins_have_pairwise_distinct_role_colors() -> None:
+    import colorsys
+
+    from leo.tui.theme_seeds import contrast_ratio
+
+    roles = ("userEcho", "assistant", "thinking", "tool", "system", "error")
+
+    def hex_of(style: str) -> str:
+        return next(part for part in style.split() if part.startswith("#"))
+
+    def hue_deg(color: str) -> float:
+        r, g, b = (int(color[i : i + 2], 16) / 255 for i in (1, 3, 5))
+        return colorsys.rgb_to_hls(r, g, b)[0] * 360.0
+
+    for name, skin in SKINS.items():
+        colors = {role: hex_of(skin.styles[role]) for role in roles}
+        assert len(set(colors.values())) == len(roles), (name, colors)
+        # Body-text roles clear 4.5:1; secondary roles clear 3.0:1 on dark canvas.
+        for role in ("userEcho", "assistant", "system", "error"):
+            assert contrast_ratio(colors[role], "#0a0e12") >= 4.5, (name, role, colors[role])
+        for role in ("thinking", "tool"):
+            assert contrast_ratio(colors[role], "#0a0e12") >= 3.0, (name, role, colors[role])
+
+    leo = SKINS["leo"]
+    primary = hex_of(leo.styles["primary"])
+    user_echo = hex_of(leo.styles["userEcho"])
+    assert primary == "#22d3ee"
+    diff = abs(hue_deg(user_echo) - hue_deg(primary))
+    hue_distance = min(diff, 360.0 - diff)
+    assert hue_distance >= 90.0, f"userEcho {user_echo} too close to primary {primary}"
+
+
 # --------------------------------------------------------------------------- #
 # strings
 # --------------------------------------------------------------------------- #

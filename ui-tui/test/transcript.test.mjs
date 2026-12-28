@@ -2,11 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  DEFAULT_ROLE_LABELS,
   DEFAULT_TRAILS,
   buildTrails,
   displayHeight,
   flattenDisplay,
   lastUserPrompt,
+  markdownLineText,
+  rowPrefix,
   tailDisplay,
   toggleTrails,
   trailSummary,
@@ -249,4 +252,67 @@ test("trail summary shows marker, label and count", () => {
     trailSummary({ kind: "tool", count: 2, collapsed: false }),
     "▾ tool calls · 2",
   );
+});
+
+test("every row kind has a distinct non-empty accessible speaker label", () => {
+  const kinds = ["user", "assistant", "thinking", "tool", "system", "error"];
+  const labels = kinds.map((kind) => rowPrefix(kind));
+  assert.ok(labels.every((label) => label.trim().length > 0), labels);
+  assert.equal(new Set(labels).size, kinds.length, labels);
+  assert.equal(rowPrefix("user"), DEFAULT_ROLE_LABELS.user);
+  assert.equal(rowPrefix("error", { error: "FAIL: " }), "FAIL: ");
+});
+
+test("flattenDisplay applies localized speaker labels on the first line of each row", () => {
+  const entries = [
+    { type: "row", row: row("u1", "user", "Review my project") },
+    { type: "row", row: row("t1", "thinking", "Reading files") },
+    { type: "row", row: row("x1", "tool", "✓ Read main.py") },
+    { type: "row", row: { ...row("a1", "assistant", "Found two issues"), done: true } },
+    { type: "row", row: row("s1", "system", "Checkpoint saved") },
+    { type: "row", row: row("e1", "error", "Unable to read config.json") },
+  ];
+  const lines = flattenDisplay(entries, 80);
+  assert.deepEqual(
+    lines.map((line) => line.text),
+    [
+      "You: Review my project",
+      "Thinking: Reading files",
+      "Tool: ✓ Read main.py",
+      "LEO: Found two issues",
+      "System: Checkpoint saved",
+      "Error: Unable to read config.json",
+    ],
+  );
+});
+
+test("assistant speaker label is preserved when Markdown starts with a horizontal rule", () => {
+  const leading = flattenDisplay(
+    [{ type: "row", row: { ...row("a1", "assistant", "---\n\nHello"), done: true } }],
+    20,
+  );
+  const leadingRule = leading.find((line) => line.type === "markdown" && line.block.kind === "rule");
+  assert.ok(leadingRule);
+  const renderedLeading = markdownLineText(leadingRule, 20);
+  assert.ok(renderedLeading.startsWith("LEO: "), renderedLeading);
+  assert.equal([...renderedLeading].length, 20);
+
+  const middle = flattenDisplay(
+    [{ type: "row", row: { ...row("a2", "assistant", "Hello\n\n---\n\nWorld"), done: true } }],
+    20,
+  );
+  const middleRule = middle.find((line) => line.type === "markdown" && line.block.kind === "rule");
+  assert.ok(middleRule);
+  assert.equal(markdownLineText(middleRule, 20), "─".repeat(20));
+});
+
+test("wrapped lines keep the role label on the first segment and trails carry text labels", () => {
+  const wrapped = flattenDisplay(
+    [{ type: "row", row: { id: "a3", kind: "assistant", text: "word ".repeat(15), done: true } }],
+    16,
+  );
+  assert.ok(wrapped.length >= 4);
+  assert.ok(wrapped[0].text.startsWith("LEO: "), wrapped[0].text);
+  assert.equal(trailSummary({ kind: "thinking", count: 2, collapsed: true }), "▸ thinking · 2");
+  assert.equal(trailSummary({ kind: "tool", count: 1, collapsed: true }), "▸ tool call · 1");
 });

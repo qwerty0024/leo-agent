@@ -67,8 +67,85 @@ def test_derived_skin_covers_every_token_with_contrast() -> None:
         assert contrast_ratio(hex_of("primary"), seed.background) >= 4.5
         assert contrast_ratio(hex_of("muted"), seed.background) >= 3.0
         assert contrast_ratio(hex_of("chip"), seed.background) >= 4.5
+        assert contrast_ratio(hex_of("assistant"), seed.background) >= 4.5
+        assert contrast_ratio(hex_of("userEcho"), seed.background) >= 4.5
+        assert contrast_ratio(hex_of("system"), seed.background) >= 4.5
+        assert contrast_ratio(hex_of("error"), seed.background) >= 4.5
+        assert contrast_ratio(hex_of("thinking"), seed.background) >= 3.0
+        assert contrast_ratio(hex_of("tool"), seed.background) >= 3.0
         assert contrast_ratio(hex_of("statusFg"), hex_of("statusBg")) >= 4.5
         assert contrast_ratio(hex_of("selectionFg"), hex_of("selectionBg")) >= 4.5
+
+
+def test_derived_skins_keep_roles_distinct_and_user_off_primary_hue() -> None:
+    import colorsys
+
+    roles = ("userEcho", "assistant", "thinking", "tool", "system", "error")
+
+    def hex_of(skin_styles: dict[str, str], token: str) -> str:
+        return next(
+            part for part in skin_styles[token].split() if part.startswith("#")
+        )
+
+    def hls(color: str) -> tuple[float, float, float]:
+        r, g, b = (int(color[i : i + 2], 16) / 255 for i in (1, 3, 5))
+        return colorsys.rgb_to_hls(r, g, b)
+
+    seeds = (
+        ThemeSeed(primary="#22d3ee", background=DEFAULT_BACKGROUND),
+        ThemeSeed(primary="#e8c07a", background=DEFAULT_BACKGROUND),
+        ThemeSeed(primary="#b9a8ff", background=DEFAULT_BACKGROUND),
+        ThemeSeed(primary="#ff00aa", background="#000000"),
+        ThemeSeed(primary="#22c55e", background=DEFAULT_BACKGROUND),
+        ThemeSeed(primary="#ef4444", background=DEFAULT_BACKGROUND),
+        ThemeSeed(primary="#808080", background=DEFAULT_BACKGROUND),
+        ThemeSeed(primary="#22d3ee", background=LIGHT_DEFAULT_BACKGROUND),
+        ThemeSeed(primary="#e8c07a", background="#ffffff"),
+    )
+    for seed in seeds:
+        skin = derive_skin(seed)
+        colors = {role: hex_of(skin.styles, role) for role in roles}
+        assert len(set(colors.values())) == len(roles), (seed, colors)
+        for role in ("userEcho", "assistant", "system", "error"):
+            assert contrast_ratio(colors[role], seed.background) >= 4.5, (seed, role, colors[role])
+        for role in ("thinking", "tool"):
+            assert contrast_ratio(colors[role], seed.background) >= 3.0, (seed, role, colors[role])
+        primary = hex_of(skin.styles, "primary")
+        p_h, _, p_s = hls(primary)
+        u_h, _, u_s = hls(colors["userEcho"])
+        if p_s >= 0.15 and u_s >= 0.15:
+            diff = abs(p_h - u_h) * 360.0
+            hue_distance = min(diff, 360.0 - diff)
+            assert hue_distance >= 60.0, (seed, primary, colors["userEcho"], hue_distance)
+
+
+def test_derived_skins_avoid_collisions_on_mid_grey_backgrounds() -> None:
+    roles = ("userEcho", "assistant", "thinking", "tool", "system", "error")
+
+    def hex_of(skin_styles: dict[str, str], token: str) -> str:
+        return next(
+            part for part in skin_styles[token].split() if part.startswith("#")
+        )
+
+    repro = ThemeSeed(primary="#2f7c62", background="#757575")
+    repro_skin = derive_skin(repro)
+    repro_colors = {role: hex_of(repro_skin.styles, role) for role in roles}
+    assert len(set(repro_colors.values())) == len(roles), repro_colors
+    for role in ("userEcho", "assistant", "system", "error"):
+        assert contrast_ratio(repro_colors[role], "#757575") >= 4.5, (role, repro_colors[role])
+    for role in ("thinking", "tool"):
+        assert contrast_ratio(repro_colors[role], "#757575") >= 3.0, (role, repro_colors[role])
+
+    for background in ("#000000", "#1a1a1a", "#737373", "#757575", "#767676", "#777777", "#7f7f7f", "#d4d4d4", "#ffffff"):
+        for primary in ("#2f7c62", "#22d3ee", "#e8c07a", "#b9a8ff", "#ff00aa", "#000000", "#808080", "#ffffff"):
+            seed = ThemeSeed(primary=primary, background=background)
+            skin = derive_skin(seed)
+            colors = {role: hex_of(skin.styles, role) for role in roles}
+            assert len(set(colors.values())) == len(roles), (seed, colors)
+            for role in ("userEcho", "assistant", "system", "error"):
+                assert contrast_ratio(colors[role], background) >= 4.5, (seed, role, colors[role])
+            for role in ("thinking", "tool"):
+                assert contrast_ratio(colors[role], background) >= 3.0, (seed, role, colors[role])
 
 
 def test_display_seeds_resolve_and_validate() -> None:

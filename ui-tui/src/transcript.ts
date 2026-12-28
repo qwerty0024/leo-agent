@@ -9,7 +9,24 @@
 
 import { parseMarkdownMemo, type MarkdownBlock } from "./markdown";
 
-export type RowKind = "user" | "assistant" | "thinking" | "tool" | "system";
+export type RowKind =
+  | "user"
+  | "assistant"
+  | "thinking"
+  | "tool"
+  | "system"
+  | "error";
+
+export type RoleLabels = Record<RowKind, string>;
+
+export const DEFAULT_ROLE_LABELS: RoleLabels = {
+  user: "You: ",
+  assistant: "LEO: ",
+  thinking: "Thinking: ",
+  tool: "Tool: ",
+  system: "System: ",
+  error: "Error: ",
+};
 
 export interface Row {
   id: string;
@@ -195,19 +212,11 @@ export type FlatLine =
       height: 1;
     };
 
-export function rowPrefix(kind: RowKind): string {
-  switch (kind) {
-    case "user":
-      return "● ";
-    case "assistant":
-      return "LEO ";
-    case "thinking":
-      return "· ";
-    case "tool":
-      return "  ";
-    default:
-      return "  ";
-  }
+export function rowPrefix(
+  kind: RowKind,
+  labels: Partial<RoleLabels> = DEFAULT_ROLE_LABELS,
+): string {
+  return labels[kind] ?? DEFAULT_ROLE_LABELS[kind];
 }
 
 /**
@@ -267,6 +276,7 @@ export function wrapSegments(text: string, width: number): string[] {
 export function flattenDisplay(
   entries: DisplayRow[],
   width = 80,
+  labels: Partial<RoleLabels> = DEFAULT_ROLE_LABELS,
 ): FlatLine[] {
   const out: FlatLine[] = [];
   let seq = 0;
@@ -274,7 +284,7 @@ export function flattenDisplay(
   const pushText = (base: string, row: Row, text: string) => {
     const lines = String(text ?? "").split("\n");
     lines.forEach((line, lineIndex) => {
-      const full = (lineIndex === 0 ? rowPrefix(row.kind) : "") + line;
+      const full = (lineIndex === 0 ? rowPrefix(row.kind, labels) : "") + line;
       for (const segment of wrapSegments(full, width)) {
         out.push({
           type: "text",
@@ -316,7 +326,7 @@ export function flattenDisplay(
                   ? `${"#".repeat(block.level ?? 1)} `
                   : "";
           const prefix =
-            (firstLine ? rowPrefix(entry.row.kind) : "") + blockPrefix;
+            (firstLine ? rowPrefix(entry.row.kind, labels) : "") + blockPrefix;
           firstLine = false;
           const segments = wrapSegments(prefix + line, width);
           segments.forEach((segment, segmentIndex) => {
@@ -351,6 +361,15 @@ export function flattenDisplay(
     }
   }
   return out;
+}
+
+export function markdownLineText(
+  line: Extract<FlatLine, { type: "markdown" }>,
+  width: number,
+): string {
+  if (line.block.kind !== "rule") return line.text;
+  const fill = Math.max(0, width - [...line.text].length);
+  return `${line.text}${"─".repeat(fill)}`;
 }
 
 export function totalHeight(lines: Array<{ height: number }>): number {

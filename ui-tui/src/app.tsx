@@ -25,7 +25,7 @@ import {
   pendingJobNumbers,
   toggleIncluded,
 } from "./approval";
-import { paletteFrom, type Palette } from "./theme";
+import { markdownColor, paletteFrom, roleColor } from "./theme";
 import { describeApproval, describeToolCall } from "./activity";
 import { makeTranslator } from "./i18n";
 import { checkpointLine, pickCheckpoint } from "./checkpoints";
@@ -65,15 +65,17 @@ import {
   type ModelRow,
 } from "./modelPicker";
 import {
+  DEFAULT_ROLE_LABELS,
   DEFAULT_TRAILS,
   buildTrails,
   flattenDisplay,
   lastUserPrompt,
-  rowPrefix,
+  markdownLineText,
   toggleTrails,
   totalHeight,
   trailSummary,
   withTurnSeparators,
+  type RoleLabels,
   type Row,
   type RowKind,
   type TrailState,
@@ -119,21 +121,6 @@ interface PendingApproval {
 
 const FACES = ["◐", "◓", "◑", "◒"];
 const VERBS = ["thinking", "composing", "working", "checking"];
-
-function rowColor(kind: RowKind, palette: Palette): string | undefined {
-  switch (kind) {
-    case "user":
-      return palette.userEcho;
-    case "thinking":
-      return palette.thinking;
-    case "tool":
-      return palette.tool;
-    case "system":
-      return palette.error;
-    default:
-      return undefined;
-  }
-}
 
 /** Friendly one-line label for a tool call: "Run pytest -q", "Read a.txt". */
 function toolLabel(name: unknown, args: unknown): string {
@@ -327,6 +314,18 @@ export function App({
   const lastCtrlC = useRef(0);
   const rowSeq = useRef(0);
   const tr = useMemo(() => makeTranslator(bootstrap.i18n), [bootstrap.i18n]);
+  const roleLabels = useMemo<RoleLabels>(() => {
+    const pick = (value: string, key: string, kind: RowKind): string =>
+      value === key ? DEFAULT_ROLE_LABELS[kind] : value;
+    return {
+      user: pick(tr("ink.role.user"), "ink.role.user", "user"),
+      assistant: pick(tr("ink.role.assistant"), "ink.role.assistant", "assistant"),
+      thinking: pick(tr("ink.role.thinking"), "ink.role.thinking", "thinking"),
+      tool: pick(tr("ink.role.tool"), "ink.role.tool", "tool"),
+      system: pick(tr("ink.role.system"), "ink.role.system", "system"),
+      error: pick(tr("ink.role.error"), "ink.role.error", "error"),
+    };
+  }, [tr]);
 
   const nextRowId = useCallback((prefix: string) => {
     rowSeq.current += 1;
@@ -531,10 +530,8 @@ export function App({
           break;
         case "error":
           pushRow(
-            "system",
-            tr("ink.error.prefix", {
-              message: oneLine(data.message ?? data.code ?? "turn failed", 300),
-            }),
+            "error",
+            oneLine(data.message ?? data.code ?? "turn failed", 300),
           );
           setBusy(false);
           void refreshTodo();
@@ -594,7 +591,7 @@ export function App({
         }
       } catch (error) {
         if (!controller.signal.aborted) {
-          pushRow("system", tr("ink.error.stream", { error: String(error) }));
+          pushRow("error", tr("ink.error.stream", { error: String(error) }));
         }
       }
     })();
@@ -720,7 +717,7 @@ export function App({
       );
     } catch (error) {
       setStatus(tr("ink.picker.sessions.stale"));
-      pushRow("system", String(error));
+      pushRow("error", String(error));
     }
   }, [client, pushRow, tr]);
 
@@ -735,7 +732,7 @@ export function App({
       );
       setModelPicker({ stage: "provider", index: Math.max(0, current) });
     } catch (error) {
-      pushRow("system", String(error));
+      pushRow("error", String(error));
     }
   }, [client, conversationId, pushRow]);
 
@@ -744,7 +741,7 @@ export function App({
       const listed = await client.rpc<{ skills: SkillRow[] }>("skills.list");
       setSkillsHub({ index: 0, filter: "", rows: listed.skills || [] });
     } catch (error) {
-      pushRow("system", String(error));
+      pushRow("error", String(error));
     }
   }, [client, pushRow]);
 
@@ -765,7 +762,7 @@ export function App({
         enabled: Boolean(listed.enabled),
       });
     } catch (error) {
-      pushRow("system", String(error));
+      pushRow("error", String(error));
     }
   }, [client, pushRow]);
 
@@ -780,7 +777,7 @@ export function App({
         rows: buildAgentTree(tree.nodes || []),
       });
     } catch (error) {
-      pushRow("system", String(error));
+      pushRow("error", String(error));
     }
   }, [client, pushRow]);
 
@@ -829,7 +826,7 @@ export function App({
       try {
         await resumeSession(target.id);
       } catch (error) {
-        pushRow("system", String(error));
+        pushRow("error", String(error));
       }
       return;
     }
@@ -857,7 +854,7 @@ export function App({
       try {
         showCheckpoints(await fetchCheckpoints());
       } catch (error) {
-        pushRow("system", String(error));
+        pushRow("error", String(error));
       }
       return;
     }
@@ -883,7 +880,7 @@ export function App({
           }),
         );
       } catch (error) {
-        pushRow("system", String(error));
+        pushRow("error", String(error));
       }
       return;
     }
@@ -924,7 +921,7 @@ export function App({
           }),
         );
       } catch (error) {
-        pushRow("system", String(error));
+        pushRow("error", String(error));
       }
       return;
     }
@@ -961,7 +958,7 @@ export function App({
       runId.current = result.run_id;
       if (result.conversation_id) setConversationId(result.conversation_id);
     } catch (error) {
-      pushRow("system", String(error));
+      pushRow("error", String(error));
       setBusy(false);
       runId.current = null;
     }
@@ -1007,7 +1004,7 @@ export function App({
         // A failed answer is normally a stale request (turn gone, request
         // cancelled); keeping the overlay open would leave no way out.
         setClarify(null);
-        pushRow("system", String(error));
+        pushRow("error", String(error));
       }
     },
     [clarify, client, pushRow],
@@ -1294,16 +1291,16 @@ export function App({
   const viewHeight = Math.max(3, size.rows - reserved);
   const { flatLines, totalLines } = useMemo(() => {
     const entries = withTurnSeparators(buildTrails(rows, trails));
-    let lines = flattenDisplay(entries, width);
+    let lines = flattenDisplay(entries, width, roleLabels);
     let total = totalHeight(lines);
     if (total > viewHeight) {
       // The scrollbar takes one column; re-wrap so a line near the edge does
       // not paint one terminal line more than its budgeted height.
-      lines = flattenDisplay(entries, Math.max(1, width - 1));
+      lines = flattenDisplay(entries, Math.max(1, width - 1), roleLabels);
       total = totalHeight(lines);
     }
     return { flatLines: lines, totalLines: total };
-  }, [rows, trails, width, viewHeight]);
+  }, [rows, trails, width, viewHeight, roleLabels]);
   const view = viewport(totalLines, viewHeight, scrollOffset);
   const effectiveOffset = pinnedToBottom ? view.maxOffset : view.offset;
   const visibleLines = sliceLines(flatLines, effectiveOffset, viewHeight);
@@ -1393,7 +1390,7 @@ export function App({
         setSessionPicker(null);
         if (target) {
           resumeSession(target.id).catch((error) =>
-            pushRow("system", String(error)),
+            pushRow("error", String(error)),
           );
         }
         return;
@@ -1496,7 +1493,7 @@ export function App({
                     }),
             );
           } catch (error) {
-            pushRow("system", String(error));
+            pushRow("error", String(error));
           }
         })();
         return;
@@ -1804,23 +1801,14 @@ export function App({
             }
             if (line.type === "markdown") {
               const block = line.block;
-              const color =
-                block.kind === "code"
-                  ? palette.muted
-                  : block.kind === "quote"
-                    ? palette.thinking
-                    : block.kind === "heading"
-                      ? palette.primary
-                      : undefined;
-              const body =
-                block.kind === "rule"
-                  ? "─".repeat(Math.max(0, width - (bar ? 1 : 0)))
-                  : line.text;
+              const color = markdownColor(block.kind, palette);
+              const body = markdownLineText(line, width - (bar ? 1 : 0));
               return (
                 <Text
                   key={line.id}
                   color={color}
                   bold={block.kind === "heading"}
+                  italic={block.kind === "quote"}
                   wrap="wrap"
                 >
                   {body}
@@ -1836,7 +1824,7 @@ export function App({
             return (
               <Text
                 key={line.id}
-                color={rowColor(line.row.kind, palette)}
+                color={roleColor(line.row.kind, palette)}
                 wrap="wrap"
               >
                 {line.text}

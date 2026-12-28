@@ -14,6 +14,7 @@ its own palette.
 
 from __future__ import annotations
 
+import colorsys
 import re
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -62,6 +63,79 @@ def mix(first: str, second: str, weight: float) -> str:
     amount = max(0.0, min(1.0, float(weight)))
     a, b = _rgb(first), _rgb(second)
     return _hex(tuple(a[i] * (1 - amount) + b[i] * amount for i in range(3)))
+
+
+def _shift_hue(value: str, degrees: float, fallback: str = "#e8c07a") -> str:
+    """Rotate ``value``'s hue by ``degrees``; neutral inputs use ``fallback``."""
+    r, g, b = (channel / 255 for channel in _rgb(value))
+    h, l, s = colorsys.rgb_to_hls(r, g, b)
+    if s < 0.15:
+        return normalize_hex(fallback)
+    shifted = (h + degrees / 360.0) % 1.0
+    nr, ng, nb = colorsys.hls_to_rgb(shifted, min(0.75, max(0.35, l)), max(0.45, s))
+    return _hex((nr * 255, ng * 255, nb * 255))
+
+
+def _ensure_distinct(
+    color: str,
+    taken: set[str],
+    background: str,
+    floor: float,
+) -> str:
+    """Nudge ``color`` deterministically if contrast clamping caused a collision.
+
+    On near-mid-grey backgrounds (e.g. ``#757575``), most saturated hues clamp to
+    pure white or pure black to clear 4.5:1. Trying the opposite pole and then
+    bounded RGB steps near valid poles guarantees distinct, floor-compliant
+    colours whenever at least two candidates satisfy ``floor``.
+    """
+    bg = normalize_hex(background, DEFAULT_BACKGROUND)
+    candidate = normalize_hex(color)
+    if candidate not in taken and contrast_ratio(candidate, bg) >= floor:
+        return candidate
+    if contrast_ratio("#000000", bg) >= contrast_ratio("#ffffff", bg):
+        poles = ("#000000", "#ffffff")
+    else:
+        poles = ("#ffffff", "#000000")
+    for weight in (0.04, 0.08, 0.12, 0.16, 0.22):
+        for pole in poles:
+            nudged = ensure_contrast(mix(candidate, pole, weight), bg, floor)
+            if nudged not in taken and contrast_ratio(nudged, bg) >= floor:
+                return nudged
+    for pole in poles:
+        if contrast_ratio(pole, bg) < floor:
+            continue
+        if pole not in taken:
+            return pole
+        pr, pg, pb = _rgb(pole)
+        step_dir = 1 if pr == 0 else -1
+        for dist in range(1, 256):
+            offsets = (
+                (dist, 0, 0),
+                (0, dist, 0),
+                (0, 0, dist),
+                (dist, dist, 0),
+                (dist, 0, dist),
+                (0, dist, dist),
+                (dist, dist, dist),
+            )
+            any_valid = False
+            for dr, dg, db in offsets:
+                nr, ng, nb = (
+                    pr + step_dir * dr,
+                    pg + step_dir * dg,
+                    pb + step_dir * db,
+                )
+                if not (0 <= nr <= 255 and 0 <= ng <= 255 and 0 <= nb <= 255):
+                    continue
+                nudged = _hex((nr, ng, nb))
+                if contrast_ratio(nudged, bg) >= floor:
+                    any_valid = True
+                    if nudged not in taken:
+                        return nudged
+            if not any_valid and dist > 2:
+                break
+    return candidate
 
 
 def relative_luminance(value: str) -> float:
@@ -181,8 +255,37 @@ def derive_skin(seed: ThemeSeed) -> Skin:
     ok = ensure_contrast("#34d399", background, TEXT_FLOOR)
     error = ensure_contrast("#f87171", background, TEXT_FLOOR)
     warn = ensure_contrast("#fbbf24", background, TEXT_FLOOR)
-    tool = ensure_contrast(mix(primary, "#a5b4fc", 0.5), background, SECONDARY_FLOOR)
-    user_echo = ensure_contrast(mix(primary, text, 0.2), background, TEXT_FLOOR)
+    taken: set[str] = {error}
+    user_echo = _ensure_distinct(
+        ensure_contrast(_shift_hue(primary, 150.0, fallback="#e8c07a"), background, TEXT_FLOOR),
+        taken,
+        background,
+        TEXT_FLOOR,
+    )
+    taken.add(user_echo)
+    assistant = _ensure_distinct(
+        ensure_contrast(mix(text, "#c4b5fd" if dark else "#4c1d95", 0.35), background, TEXT_FLOOR),
+        taken,
+        background,
+        TEXT_FLOOR,
+    )
+    taken.add(assistant)
+    tool = _ensure_distinct(
+        ensure_contrast(mix(primary, "#a5b4fc", 0.5), background, SECONDARY_FLOOR),
+        taken,
+        background,
+        SECONDARY_FLOOR,
+    )
+    taken.add(tool)
+    thinking = _ensure_distinct(thinking, taken, background, SECONDARY_FLOOR)
+    taken.add(thinking)
+    system = _ensure_distinct(
+        ensure_contrast(mix(text, background, 0.42), background, TEXT_FLOOR),
+        taken,
+        background,
+        TEXT_FLOOR,
+    )
+    taken.add(system)
     puppy_base = mix(primary, text, 0.15)
     puppy_muzzle = ensure_contrast(
         mix("#fff1d9", background, 0.1), background, SECONDARY_FLOOR
@@ -192,6 +295,7 @@ def derive_skin(seed: ThemeSeed) -> Skin:
         "accent": accent,
         "approvalBody": text,
         "approvalTitle": warn,
+        "assistant": assistant,
         "border": border,
         "boxBorder": border,
         "busy": primary,
@@ -220,6 +324,7 @@ def derive_skin(seed: ThemeSeed) -> Skin:
         "selectionFg": selection_fg,
         "statusBg": status_bg,
         "statusFg": status_fg,
+        "system": system,
         "text": text,
         "thinking": thinking,
         "thinkingBody": f"{thinking} italic",
