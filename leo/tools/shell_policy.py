@@ -2191,6 +2191,66 @@ def _shell_inline_tier(
     return RiskLevel.MEDIUM, f"{name} inline shell: {inner_reason}"
 
 
+def _py_compile_tier(
+    name: str,
+    args: list[str],
+    segment: str,
+    settings: Settings,
+    loop_vars: frozenset[str] = frozenset(),
+) -> tuple[RiskLevel, str] | None:
+    """Tier ``python -m py_compile`` as a bounded MEDIUM write, or fail HIGH.
+
+    ``py_compile`` writes ``.pyc`` bytecode into ``__pycache__/`` next to each
+    compiled source file, so it is intentionally NOT added to
+    ``_SAFE_PY_MODULES`` (which returns LOW without checking operands).
+    """
+    if name not in {"python", "python3"}:
+        return None
+    if len(args) < 2 or args[0] != "-m" or args[1] != "py_compile":
+        return None
+    targets: list[str] = []
+    after_double_dash = False
+    for arg in args[2:]:
+        if not after_double_dash and arg == "--":
+            after_double_dash = True
+            continue
+        if not after_double_dash and arg == "-q":
+            continue
+        if not after_double_dash and arg == "-":
+            return RiskLevel.HIGH, f"{name} -m py_compile reads stdin (-)"
+        if not after_double_dash and arg.startswith("-"):
+            return RiskLevel.HIGH, f"{name} -m py_compile uses unrecognised option ({arg})"
+        if not arg:
+            return RiskLevel.HIGH, f"{name} -m py_compile has an empty path"
+        targets.append(arg)
+    if not targets:
+        return RiskLevel.HIGH, f"{name} -m py_compile has no target file"
+    expanded = _expand_loop_vars(targets, loop_vars)
+    for target in expanded:
+        if "$" in target or "`" in target:
+            return RiskLevel.HIGH, f"{name} -m py_compile uses a computed path ({target})"
+        raw_path = Path(target).expanduser()
+        check_path = raw_path if raw_path.is_absolute() else settings.root / raw_path
+        try:
+            resolved = check_path.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return RiskLevel.HIGH, f"{name} -m py_compile target cannot be resolved ({target})"
+        if (
+            raw_path.name.lower() in _SELF_MODIFY_NAMES
+            or resolved.name.lower() in _SELF_MODIFY_NAMES
+        ):
+            return RiskLevel.HIGH, f"{name} -m py_compile targets a protected file ({raw_path.name})"
+        if resolved.suffix.lower() != ".py":
+            return RiskLevel.HIGH, f"{name} -m py_compile targets a non-Python file ({raw_path.name})"
+        outside = _outside_path_reason([str(resolved)], settings)
+        if outside:
+            return RiskLevel.HIGH, outside
+        credential = _credential_reason(segment, [target, str(resolved)])
+        if credential:
+            return RiskLevel.HIGH, credential
+    return RiskLevel.MEDIUM, f"{name} -m py_compile checks syntax (writes .pyc bytecode)"
+
+
 def _script_tier(
     name: str, args: list[str], settings: Settings
 ) -> tuple[RiskLevel, str]:
@@ -3144,6 +3204,11 @@ def _segment_tier(
         var_tier = _var_mutate_tier(name, args)
         if var_tier[0] is RiskLevel.HIGH:
             return var_tier
+    py_compile_tier = _py_compile_tier(
+        name, args, segment, settings, loop_vars=loop_vars
+    )
+    if py_compile_tier is not None and py_compile_tier[0] is RiskLevel.HIGH:
+        return py_compile_tier
     # An `env`/`xargs` name reaching here is a non-system path spelling
     # (`./env`): the system spellings were consumed as wrappers above.
     wrapper_tier: tuple[RiskLevel, str] | None = None
@@ -3169,6 +3234,8 @@ def _segment_tier(
     if name in {"python", "python3", "node", "bash", "sh", "zsh", "perl", "ruby", "php"}:
         if _reinterpreted_safe(name, args):
             return RiskLevel.LOW, f"{name} read-only form"
+        if py_compile_tier is not None:
+            return py_compile_tier
         if heredoc is not None:
             script = next((arg for arg in args if not arg.startswith("-")), None)
             if (

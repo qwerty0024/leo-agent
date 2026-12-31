@@ -1474,3 +1474,119 @@ def test_deep_path_wrapper_nesting_asks_instead_of_recursing() -> None:
     command = " ".join(["./env"] * 500 + ["ls"])
     tier, reason = assess_command(command, settings)
     assert tier is RiskLevel.HIGH, (tier, reason)
+
+
+def test_readonly_grep_on_config_files_stays_low_while_writes_ask() -> None:
+    """#526: read-only grep on _SELF_MODIFY_NAMES stays LOW; writes stay HIGH."""
+    settings = _settings()
+    for cfg in (settings, Settings()):
+        for command in (
+            "grep -n foo leo.yaml",
+            'grep -rn "port" config.yaml',
+            'grep -o "foo" settings.json',
+            'grep -i "bar" permissions.py',
+            'grep -d skip "foo" leo.yaml',
+            "rg -n foo leo.yaml",
+        ):
+            tier, reason = assess_command(command, cfg)
+            assert tier is RiskLevel.LOW, (command, tier, reason)
+
+        for command in (
+            "sed -i s/a/b/ leo.yaml",
+            "cp a.yaml leo.yaml",
+            "echo hi > leo.yaml",
+            "grep -n foo a.txt > leo.yaml",
+            "grep -n foo leo.yaml && rm -rf build",
+            "grep -n foo leo.yaml; sed -i s/a/b/ leo.yaml",
+        ):
+            tier, reason = assess_command(command, cfg)
+            assert tier is RiskLevel.HIGH, (command, tier, reason)
+
+
+def test_py_compile_is_medium_only_for_bounded_python_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#526: python -m py_compile checks syntax (writes .pyc) as MEDIUM."""
+    monkeypatch.chdir(tmp_path)
+    settings = _settings()
+
+    sample = tmp_path / "leo" / "app.py"
+    sample.parent.mkdir(parents=True)
+    sample.write_text("x = 1\n", encoding="utf-8")
+
+    # Positive cases: bounded in-workspace .py syntax checks.
+    for command in (
+        "python -m py_compile leo/app.py",
+        "python3 -m py_compile leo/app.py",
+        "python3 -m py_compile -q leo/app.py",
+        "python3 -m py_compile -- leo/app.py",
+        'bash -lc "python3 -m py_compile leo/app.py"',
+    ):
+        tier, reason = assess_command(command, settings)
+        assert tier is RiskLevel.MEDIUM, (command, tier, reason)
+        assert "py_compile" in reason, (command, reason)
+
+    # Negative cases: unsafe flags, stdin, computed paths, non-.py, protected,
+    # credential, outside-root, chaining, redirects, substitution, other modules.
+    outside = Path("/etc/outside_escape.py")
+    outside_link = tmp_path / "link_outside.py"
+    protected_target = tmp_path / "leo.yaml"
+    protected_target.write_text("x: 1\n", encoding="utf-8")
+    protected_link = tmp_path / "link_config.py"
+    symlinks_created = False
+    try:
+        outside_link.symlink_to(outside)
+        protected_link.symlink_to(protected_target)
+        symlinks_created = True
+    except (OSError, NotImplementedError):
+        pass
+
+    high_cases = [
+        "python3 -m py_compile",
+        "python3 -m py_compile -",
+        "python3 -m py_compile --unknown leo/app.py",
+        "python3 -m py_compile leo.yaml",
+        "python3 -m py_compile permissions.py",
+        "python3 -m py_compile README.md",
+        "python3 -m py_compile .env",
+        "python3 -m py_compile ~/.ssh/id_rsa",
+        "python3 -m py_compile /etc/evil.py",
+        "python3 -m py_compile $(whoami).py",
+        "python3 -m py_compile `whoami`.py",
+        "python3 -m py_compile leo/app.py && rm -rf build",
+        "python3 -m py_compile leo/app.py > leo.yaml",
+        "python3 -m http.server",
+    ]
+    if Path("/tmp").resolve() not in tmp_path.parent.resolve().parents and tmp_path.parent.resolve() != Path("/tmp").resolve():
+        high_cases.append("python3 -m py_compile ../outside.py")
+    if symlinks_created:
+        high_cases.extend(
+            [
+                "python3 -m py_compile link_outside.py",
+                "python3 -m py_compile link_config.py",
+            ]
+        )
+    for command in high_cases:
+        tier, reason = assess_command(command, settings)
+        assert tier is RiskLevel.HIGH, (command, tier, reason)
+
+
+async def test_py_compile_respects_allow_medium_risk_false(shell_env) -> None:
+    """#526: actual PermissionManager enforcement blocks py_compile when MEDIUM is off."""
+    sample = shell_env.tmp_path / "leo" / "app.py"
+    sample.parent.mkdir(parents=True)
+    sample.write_text("x = 1\n", encoding="utf-8")
+
+    shell_env.settings.security.allow_medium_risk = False
+    result = await shell_env.executor.execute(
+        ToolCall(
+            name="shell",
+            arguments={"command": "python3 -m py_compile leo/app.py"},
+            actor="tester",
+        )
+    )
+    assert not result.success
+    assert result.decision == "denied"
+    assert "medium-risk actions disabled" in str(result.error or result.output or "")
+    # No bytecode cache should have been written when policy denied execution.
+    assert not (sample.parent / "__pycache__").exists()
